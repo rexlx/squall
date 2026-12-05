@@ -1,6 +1,5 @@
 #!/bin/bash
-
-go run ./cmd/admin-cli/main.go \
+go run ./cmd/admin-cli \
   -admin rex@aol.com \
   -pass admin \
   -new-email user@aol.com \

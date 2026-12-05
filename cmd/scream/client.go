@@ -83,7 +83,7 @@ func InitClient() error {
 	}
 
 	creds := credentials.NewTLS(tlsConfig)
-	conn, err := grpc.Dial("localhost:8080", grpc.WithTransportCredentials(creds))
+	conn, err := grpc.Dial("192.168.86.120:8080", grpc.WithTransportCredentials(creds))
 	if err != nil {
 		return err
 	}
