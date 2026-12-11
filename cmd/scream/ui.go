@@ -122,8 +122,11 @@ func (p pipboyTheme) Size(n fyne.ThemeSizeName) float32       { return theme.Def
 
 // --- UI HELPERS ---
 
+var currentThemeName = "VFD"
+
 func ApplyTheme(name string) {
 	var t fyne.Theme
+	currentThemeName = name
 	switch name {
 	case "Amber":
 		t = &amberTheme{}
@@ -131,8 +134,35 @@ func ApplyTheme(name string) {
 		t = &pipboyTheme{}
 	default:
 		t = &vfdTheme{}
+		currentThemeName = "VFD"
 	}
 	fyne.CurrentApp().Settings().SetTheme(t)
+}
+
+func getHeaderColor(isSelf bool) color.Color {
+	switch currentThemeName {
+	case "Amber":
+		if isSelf {
+			// Bright gold/yellow for logged in user
+			return color.RGBA{255, 220, 100, 255}
+		}
+		// Warm terracotta / peach-orange for other participants
+		return color.RGBA{255, 120, 50, 255}
+	case "PIPBOY":
+		if isSelf {
+			// Bright neon phosphor cyan/mint for logged in user
+			return color.RGBA{130, 255, 230, 255}
+		}
+		// Light lime / warm yellow-green for other participants
+		return color.RGBA{200, 255, 80, 255}
+	default: // VFD (Cyan)
+		if isSelf {
+			// Electric bright neon yellow/lime for logged in user (stands out distinctly against cyan)
+			return color.RGBA{180, 255, 60, 255}
+		}
+		// Soft lavender / electric violet for other participants
+		return color.RGBA{170, 150, 255, 255}
+	}
 }
 
 func MakeLoginScreen(onSuccess func()) fyne.CanvasObject {
@@ -368,12 +398,33 @@ func renderTextMessage(m *pb.ChatMessage) {
 			content = dec
 		}
 	}
-	header := canvas.NewText(fmt.Sprintf("[%s] <%s>", time.Unix(m.Timestamp, 0).Format("15:04:05"), m.Email), theme.PrimaryColor())
+
+	isSelf := Client.User != nil && m.Email == Client.User.Email
+	senderTag := fmt.Sprintf("[%s] <%s>", time.Unix(m.Timestamp, 0).Format("15:04:05"), m.Email)
+	if isSelf {
+		senderTag = fmt.Sprintf("[%s] <YOU (%s)>", time.Unix(m.Timestamp, 0).Format("15:04:05"), m.Email)
+	}
+
+	headerColor := getHeaderColor(isSelf)
+	header := canvas.NewText(senderTag, headerColor)
 	header.TextSize = 10
+	header.TextStyle = fyne.TextStyle{Bold: isSelf}
+
 	body := widget.NewLabel(content)
 	body.Wrapping = fyne.TextWrapWord
 	box.Add(container.NewVBox(header, body))
-	roomScrolls[m.RoomId].ScrollToBottom()
+	box.Refresh()
+
+	if scroll, ok := roomScrolls[m.RoomId]; ok && scroll != nil {
+		scroll.Refresh()
+		scroll.ScrollToBottom()
+		// Defer a secondary ScrollToBottom after layout calculation pass
+		time.AfterFunc(20*time.Millisecond, func() {
+			fyne.Do(func() {
+				scroll.ScrollToBottom()
+			})
+		})
+	}
 }
 
 func handleFileControl(m *pb.ChatMessage) {

@@ -36,7 +36,8 @@ type SaveRequest struct {
 
 func NewServer(address, key string, logger *log.Logger, db Database) *Server {
 	start := time.Now()
-	sQ := make(chan SaveRequest, 100)
+	// Expanded queue capacity absorbs chat bursts without dropping persistence
+	sQ := make(chan SaveRequest, 5000)
 	svr := &Server{
 		Queue:     sQ,
 		Rooms:     make(map[string]*Room),
@@ -64,12 +65,40 @@ func NewServer(address, key string, logger *log.Logger, db Database) *Server {
 func (s *Server) StartSaveWorker() {
 	ticker := time.NewTicker(5 * time.Minute)
 	defer ticker.Stop()
+
+	flushTimer := time.NewTimer(50 * time.Millisecond)
+	defer flushTimer.Stop()
+
+	const maxBatchSize = 100
+	batch := make([]SaveRequest, 0, maxBatchSize)
+
+	flush := func() {
+		if len(batch) == 0 {
+			return
+		}
+		if err := s.DB.StoreMessages(batch); err != nil {
+			s.Logger.Printf("Error batch saving %d messages to DB: %v\n", len(batch), err)
+		}
+		batch = batch[:0]
+	}
+
 	for {
 		select {
 		case req := <-s.Queue:
-			if err := s.DB.StoreMessage(req.RoomID, req.Message); err != nil {
-				s.Logger.Println("Error saving message to DB:", err)
+			batch = append(batch, req)
+			if len(batch) >= maxBatchSize {
+				flush()
+				if !flushTimer.Stop() {
+					select {
+					case <-flushTimer.C:
+					default:
+					}
+				}
+				flushTimer.Reset(50 * time.Millisecond)
 			}
+		case <-flushTimer.C:
+			flush()
+			flushTimer.Reset(50 * time.Millisecond)
 		case <-ticker.C:
 			s.Logger.Println("Save Worker Heartbeat - Queue Length:", len(s.Queue))
 		}

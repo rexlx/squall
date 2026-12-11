@@ -14,6 +14,7 @@ import (
 type Database interface {
 	GetMessage(roomid, messageid string) (internal.Message, error)
 	StoreMessage(roomid string, message internal.Message) error
+	StoreMessages(reqs []SaveRequest) error
 	GetUser(userid string) (User, error)
 	StoreUser(user User) error
 	GetRoom(roomid string) (Room, error)
@@ -104,6 +105,36 @@ func (db *PostgresDB) StoreMessage(roomid string, m internal.Message) error {
 
 	_, err := db.Conn.Exec(query, roomid, m.UserID, m.Email, m.Message, m.Time, m.ReplyTo, m.InitialVector, m.HotSauce)
 	return err
+}
+
+func (db *PostgresDB) StoreMessages(reqs []SaveRequest) error {
+	if len(reqs) == 0 {
+		return nil
+	}
+	if len(reqs) == 1 {
+		return db.StoreMessage(reqs[0].RoomID, reqs[0].Message)
+	}
+
+	tx, err := db.Conn.Begin()
+	if err != nil {
+		return err
+	}
+	stmt, err := tx.Prepare(`INSERT INTO messages (room_id, user_id, email, msg_content, time_str, reply_to, iv, hot_sauce)
+	          VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`)
+	if err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	defer stmt.Close()
+
+	for _, req := range reqs {
+		m := req.Message
+		if _, err := stmt.Exec(req.RoomID, m.UserID, m.Email, m.Message, m.Time, m.ReplyTo, m.InitialVector, m.HotSauce); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (db *PostgresDB) PruneMessages(keep int) error {

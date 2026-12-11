@@ -15,17 +15,22 @@ import (
 	"google.golang.org/grpc/status"
 )
 
+type clientStream struct {
+	stream pb.ChatService_StreamServer
+	out    chan *pb.ChatMessage
+}
+
 type GrpcServer struct {
 	pb.UnimplementedChatServiceServer
 	appServer *Server
-	streams   map[string]map[string]pb.ChatService_StreamServer
+	streams   map[string]map[string]*clientStream
 	streamMu  sync.RWMutex
 }
 
 func NewGrpcServer(app *Server) *GrpcServer {
 	return &GrpcServer{
 		appServer: app,
-		streams:   make(map[string]map[string]pb.ChatService_StreamServer),
+		streams:   make(map[string]map[string]*clientStream),
 	}
 }
 
@@ -88,9 +93,16 @@ func (s *GrpcServer) CreateUser(ctx context.Context, req *pb.CreateUserRequest) 
 		return nil, status.Error(codes.PermissionDenied, "only admins can create users")
 	}
 
-	randBytes := make([]byte, 16)
-	rand.Read(randBytes)
-	newID := hex.EncodeToString(randBytes)
+	// If user already exists by email, update their info rather than failing the UNIQUE constraint
+	existingUser, err := s.appServer.DB.GetUserByEmail(req.Email)
+	var newID string
+	if err == nil && existingUser.ID != "" {
+		newID = existingUser.ID
+	} else {
+		randBytes := make([]byte, 16)
+		rand.Read(randBytes)
+		newID = hex.EncodeToString(randBytes)
+	}
 
 	newUser := User{
 		ID:      newID,
@@ -304,8 +316,32 @@ func (s *GrpcServer) Stream(stream pb.ChatService_StreamServer) error {
 	roomID := firstMsg.RoomId
 	userID := user.ID
 
-	s.registerStream(roomID, userID, stream)
+	client := s.registerStream(roomID, userID, stream)
 	defer s.deregisterStream(roomID, userID)
+
+	// Context to cancel the outbound writer when stream handler exits
+	ctx, cancel := context.WithCancel(stream.Context())
+	defer cancel()
+
+	// Dedicated outbound sender goroutine prevents slow client network writes
+	// from blocking the server or other room participants.
+	errChan := make(chan error, 1)
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case msg, ok := <-client.out:
+				if !ok {
+					return
+				}
+				if err := stream.Send(msg); err != nil {
+					errChan <- err
+					return
+				}
+			}
+		}
+	}()
 
 	// Use GetMessageContent() accessor for the oneof field
 	if firstMsg.GetMessageContent() != "" {
@@ -313,6 +349,12 @@ func (s *GrpcServer) Stream(stream pb.ChatService_StreamServer) error {
 	}
 
 	for {
+		select {
+		case err := <-errChan:
+			return err
+		default:
+		}
+
 		msg, err := stream.Recv()
 		if err == io.EOF {
 			return nil
@@ -368,30 +410,49 @@ func (s *GrpcServer) Broadcast(msg *pb.ChatMessage) {
 		return
 	}
 
-	activeStreams := make([]pb.ChatService_StreamServer, 0, len(roomStreams))
-	for _, stream := range roomStreams {
-		activeStreams = append(activeStreams, stream)
+	activeClients := make([]*clientStream, 0, len(roomStreams))
+	for _, cs := range roomStreams {
+		activeClients = append(activeClients, cs)
 	}
 	s.streamMu.RUnlock()
 
-	for _, stream := range activeStreams {
-		_ = stream.Send(msg)
+	// Non-blocking fan-out: push to per-client buffer.
+	// If a client's buffer is full (e.g. stalled TCP connection), drop the packet
+	// for that client only instead of stalling everyone in the room.
+	for _, cs := range activeClients {
+		select {
+		case cs.out <- msg:
+		default:
+			s.appServer.Logger.Printf("Dropping message for slow client in room %s", msg.RoomId)
+		}
 	}
 }
 
-func (s *GrpcServer) registerStream(roomID, userID string, stream pb.ChatService_StreamServer) {
+func (s *GrpcServer) registerStream(roomID, userID string, stream pb.ChatService_StreamServer) *clientStream {
 	s.streamMu.Lock()
 	defer s.streamMu.Unlock()
 	if _, ok := s.streams[roomID]; !ok {
-		s.streams[roomID] = make(map[string]pb.ChatService_StreamServer)
+		s.streams[roomID] = make(map[string]*clientStream)
 	}
-	s.streams[roomID][userID] = stream
+	// Buffer of 128 messages protects against brief network fluctuations
+	cs := &clientStream{
+		stream: stream,
+		out:    make(chan *pb.ChatMessage, 128),
+	}
+	s.streams[roomID][userID] = cs
+	return cs
 }
 
 func (s *GrpcServer) deregisterStream(roomID, userID string) {
 	s.streamMu.Lock()
 	defer s.streamMu.Unlock()
-	if _, ok := s.streams[roomID]; ok {
-		delete(s.streams[roomID], userID)
+	if roomMap, ok := s.streams[roomID]; ok {
+		if cs, exists := roomMap[userID]; exists {
+			close(cs.out)
+			delete(roomMap, userID)
+		}
+		if len(roomMap) == 0 {
+			delete(s.streams, roomID)
+		}
 	}
 }

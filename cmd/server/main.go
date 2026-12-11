@@ -10,6 +10,7 @@ import (
 	"log"
 	"net"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -72,8 +73,25 @@ func main() {
 	grpcImpl := NewGrpcServer(appServer)
 
 	// 7. Initialize Rate Limiter
-	// Allow 5 requests per second, with a burst of 10
-	limiter := NewRateLimiter(5, 10)
+	var limiter *RateLimiter
+	if os.Getenv("DISABLE_RATE_LIMIT") == "true" {
+		logger.Println("Rate limiting is DISABLED")
+	} else {
+		rps := 5
+		burst := 10
+		if v := os.Getenv("RATE_LIMIT_RPS"); v != "" {
+			if n, err := strconv.Atoi(v); err == nil && n > 0 {
+				rps = n
+			}
+		}
+		if v := os.Getenv("RATE_LIMIT_BURST"); v != "" {
+			if n, err := strconv.Atoi(v); err == nil && n > 0 {
+				burst = n
+			}
+		}
+		logger.Printf("Rate limiting ENABLED: %d req/s (burst %d)", rps, burst)
+		limiter = NewRateLimiter(rps, burst)
+	}
 
 	// 8. Configure gRPC Options (TLS vs No-TLS)
 	var opts []grpc.ServerOption
@@ -94,15 +112,19 @@ func main() {
 	}
 
 	// 9. Chain Interceptors (Rate Limit -> Auth)
+	var unaryInterceptors []grpc.UnaryServerInterceptor
+	var streamInterceptors []grpc.StreamServerInterceptor
+
+	if limiter != nil {
+		unaryInterceptors = append(unaryInterceptors, limiter.UnaryInterceptor)
+		streamInterceptors = append(streamInterceptors, limiter.StreamInterceptor)
+	}
+	unaryInterceptors = append(unaryInterceptors, grpcImpl.AuthInterceptor)
+	streamInterceptors = append(streamInterceptors, grpcImpl.StreamAuthInterceptor)
+
 	opts = append(opts,
-		grpc.ChainUnaryInterceptor(
-			limiter.UnaryInterceptor, // 1. Check Rate Limit
-			grpcImpl.AuthInterceptor, // 2. Check Auth Token
-		),
-		grpc.ChainStreamInterceptor(
-			limiter.StreamInterceptor,      // 1. Check Rate Limit
-			grpcImpl.StreamAuthInterceptor, // 2. Check Auth Token
-		),
+		grpc.ChainUnaryInterceptor(unaryInterceptors...),
+		grpc.ChainStreamInterceptor(streamInterceptors...),
 	)
 
 	// 10. Setup Listener
