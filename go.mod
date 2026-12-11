@@ -1,6 +1,6 @@
 module github.com/rexlx/squall
 
-go 1.26.0
+go 1.27.5
 
 require (
 	fyne.io/fyne/v2 v2.8.4
@@ -8,7 +8,7 @@ require (
 	github.com/lib/pq v1.12.3
 	golang.org/x/crypto v0.61.0
 	golang.org/x/time v0.16.0
-	google.golang.org/grpc v1.85.1
+	google.golang.org/grpc v1.86.0
 	google.golang.org/protobuf v1.36.12
 )
 
@@ -32,7 +32,7 @@ require (
 	github.com/hack-pad/safejs v0.1.1 // indirect
 	github.com/jeandeaual/go-locale v0.0.0-20250612000132-0ef82f21eade // indirect
 	github.com/jsummers/gobmp v0.0.0-20230614200233-a9de23ed2e25 // indirect
-	github.com/mattn/go-runewidth v0.0.32 // indirect
+	github.com/mattn/go-runewidth v0.0.33 // indirect
 	github.com/nfnt/resize v0.0.0-20180221191011-83c6a9932646 // indirect
 	github.com/nicksnyder/go-i18n/v2 v2.7.0 // indirect
 	github.com/rymdport/portal v0.4.2 // indirect
